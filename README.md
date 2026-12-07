@@ -25,11 +25,18 @@ err := conftext.WriteFile("out.cft", doc)      // atomic temp-file rename
   nested maps, full-line and inline comments. Block scalars (`|`, `>`), anchors
   (`&`), aliases (`*`), and type tags (`!!`) are rejected.
 - `-- #name[:type]` section headers at column 0; `type` defaults to `text`.
+- A section is exactly `{type, text}` (2 keys). That signature is how writes
+  detect a section; a map with extra keys is metadata, not a section, and is
+  serialized as frontmatter.
+- The unnamed first body hydrates into `doc["text"]` as `{"type","text"}`; an
+  explicit `-- #text:<type>` header is preserved on write.
 - CommonMark fence awareness (``` / ~~~, matching char and >= length).
 - `_order` tracking preserves layout on round-trip.
 - Duplicate section headers return a clear error.
-- On write, `main`, any `\n` string, or any string > 80 chars is promoted out
-  of frontmatter into a `-- #section` block.
+- On write, any `\n` string or any string > 80 chars is promoted out of
+  frontmatter into a `-- #section` block. `text` is an ordinary key: a short
+  `text` string stays in frontmatter, and only the unnamed first body (the text
+  before any `-- #` header) hydrates into `doc["text"]` as `{"type","text"}`.
 
 ## CLI (`cft`)
 

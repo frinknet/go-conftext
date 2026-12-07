@@ -1,6 +1,9 @@
 package conftext
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,15 +14,15 @@ func TestParseNoFrontmatter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	main, ok := doc["main"].(map[string]any)
+	text, ok := doc["text"].(map[string]any)
 	if !ok {
-		t.Fatalf("main missing: %#v", doc)
+		t.Fatalf("text missing: %#v", doc)
 	}
-	if main["type"] != "text" {
-		t.Errorf("main type = %v, want text", main["type"])
+	if text["type"] != "text" {
+		t.Errorf("text type = %v, want text", text["type"])
 	}
-	if main["text"] != "just text\nsecond line" {
-		t.Errorf("main text = %q", main["text"])
+	if text["text"] != "just text\nsecond line" {
+		t.Errorf("text body = %q", text["text"])
 	}
 }
 
@@ -34,8 +37,8 @@ func TestParseFrontmatterOnly(t *testing.T) {
 	if doc["count"] != int64(3) {
 		t.Errorf("count = %#v, want int64(3)", doc["count"])
 	}
-	if _, ok := doc["main"]; ok {
-		t.Errorf("main should be omitted when empty with frontmatter: %#v", doc)
+	if _, ok := doc["text"]; ok {
+		t.Errorf("text should be omitted when empty with frontmatter: %#v", doc)
 	}
 }
 
@@ -109,7 +112,7 @@ func TestParseNestedFences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	main := doc["main"].(map[string]any)
+	main := doc["text"].(map[string]any)
 	if !strings.Contains(main["text"].(string), "-- #fake") {
 		t.Errorf("fence content not preserved: %q", main["text"])
 	}
@@ -151,7 +154,7 @@ func TestRoundTripPreservesLayout(t *testing.T) {
 func TestSerializePromotion(t *testing.T) {
 	doc := map[string]any{
 		"title": "short",
-		"main":  "this is the main body",
+		"body":  "this is the main body",
 		"long":  strings.Repeat("x", 81),
 		"multi": "line1\nline2",
 	}
@@ -163,13 +166,9 @@ func TestSerializePromotion(t *testing.T) {
 	if !strings.Contains(s, "title: short") {
 		t.Errorf("short title should stay in frontmatter:\n%s", s)
 	}
-	// main is promoted out of frontmatter (written as the bare main block,
-	// not a "-- #main" header, when untyped).
-	if strings.Contains(s, "main:") {
-		t.Errorf("main should not stay in frontmatter:\n%s", s)
-	}
-	if !strings.Contains(s, "this is the main body") {
-		t.Errorf("main body missing:\n%s", s)
+	// "body" is not special: a short string stays in frontmatter.
+	if !strings.Contains(s, "body: this is the main body") {
+		t.Errorf("short body should stay in frontmatter:\n%s", s)
 	}
 	for _, promoted := range []string{"-- #long", "-- #multi"} {
 		if !strings.Contains(s, promoted) {
@@ -178,22 +177,35 @@ func TestSerializePromotion(t *testing.T) {
 	}
 }
 
+func TestTextIsOrdinaryKey(t *testing.T) {
+	// "text" is no longer special: a short text string stays in frontmatter,
+	// and only the unnamed first body hydrates into "text".
+	doc := map[string]any{"text": "short body"}
+	out, err := Serialize(doc)
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	if !strings.Contains(string(out), "text: short body") {
+		t.Errorf("short text should stay in frontmatter:\n%s", out)
+	}
+}
+
 func TestReservedKeyCollision(t *testing.T) {
-	// Section body overrides frontmatter main.
-	doc, err := Parse([]byte("---\nmain: from-yaml\n---\nfrom-body\n"))
+	// A "text" section body overrides a frontmatter text of the same name.
+	doc, err := Parse([]byte("---\ntext: from-yaml\n---\nfrom-body\n"))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	main := doc["main"].(map[string]any)
+	main := doc["text"].(map[string]any)
 	if main["text"] != "from-body" {
-		t.Errorf("main = %#v, want body to win", main)
+		t.Errorf("text = %#v, want body to win", main)
 	}
 }
 
 func TestReadWriteFileAtomic(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/sub/x.cft"
-	doc := map[string]any{"title": "T", "main": "body"}
+	doc := map[string]any{"title": "T", "body": "body"}
 	if err := WriteFile(path, doc); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -203,6 +215,9 @@ func TestReadWriteFileAtomic(t *testing.T) {
 	}
 	if got["title"] != "T" {
 		t.Errorf("title = %v", got["title"])
+	}
+	if got["body"] != "body" {
+		t.Errorf("body = %v", got["body"])
 	}
 }
 
@@ -224,5 +239,145 @@ func TestParseDuplicateSection(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "duplicate section") {
 		t.Errorf("err = %v, want duplicate section", err)
+	}
+}
+
+func TestSectionSignature(t *testing.T) {
+	// A map with "type" and "text" string keys is a section (the signature).
+	doc := map[string]any{
+		"title": "T",
+		"a":     map[string]any{"type": "mermaid", "text": "graph LR\n  X --> Y"},
+		"b":     map[string]any{"type": "text", "text": "plain"},
+	}
+	out, err := Serialize(doc)
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	s := string(out)
+	for _, want := range []string{"-- #a:mermaid", "-- #b"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("expected %q in output:\n%s", want, s)
+		}
+	}
+	doc2, err := Parse(out)
+	if err != nil {
+		t.Fatalf("re-Parse: %v", err)
+	}
+	a := doc2["a"].(map[string]any)
+	if a["type"] != "mermaid" || a["text"] != "graph LR\n  X --> Y" {
+		t.Errorf("a = %#v", a)
+	}
+}
+
+func TestTypedTextBodyRoundTrip(t *testing.T) {
+	src := "---\ntitle: T\n---\n-- #text:mermaid\ngraph LR\n  X --> Y\n"
+	doc, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	body, ok := doc["text"].(map[string]any)
+	if !ok {
+		t.Fatalf("text missing: %#v", doc)
+	}
+	if body["type"] != "mermaid" || body["text"] != "graph LR\n  X --> Y" {
+		t.Errorf("text = %#v", body)
+	}
+	out, err := Serialize(doc)
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	if !strings.Contains(string(out), "-- #text:mermaid") {
+		t.Errorf("typed text header should survive write:\n%s", out)
+	}
+	doc2, err := Parse(out)
+	if err != nil {
+		t.Fatalf("re-Parse: %v", err)
+	}
+	if !reflect.DeepEqual(doc, doc2) {
+		t.Errorf("round-trip mismatch:\n first=%#v\nsecond=%#v\nout=%s", doc, doc2, out)
+	}
+}
+
+func TestThreeKeyMapIsMetadata(t *testing.T) {
+	// A map with extra keys beyond {type,text} is metadata, not a section.
+	doc := map[string]any{
+		"title": "T",
+		"meta1": map[string]any{"type": "text", "text": "x", "extra": "y"},
+	}
+	out, err := Serialize(doc)
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	s := string(out)
+	if strings.Contains(s, "-- #meta1") {
+		t.Errorf("3-key map should not be a section:\n%s", s)
+	}
+	if !strings.Contains(s, "meta1:") {
+		t.Errorf("3-key map should serialize as frontmatter:\n%s", s)
+	}
+}
+
+func TestParseEmpty(t *testing.T) {
+	doc, err := Parse([]byte(""))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc) != 0 {
+		t.Errorf("empty input should yield empty doc: %#v", doc)
+	}
+}
+
+func TestFrontmatterTextKeyNoBody(t *testing.T) {
+	// A frontmatter text: key with no body: empty body is omitted, text: stays.
+	doc, err := Parse([]byte("---\ntext: from-yaml\n---\n"))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if doc["text"] != "from-yaml" {
+		t.Errorf("text = %#v, want frontmatter value", doc["text"])
+	}
+}
+
+func TestWriteFileCleansTempOnRenameFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.cft")
+	// Make the target path a directory so os.Rename fails.
+	if err := os.Mkdir(path, 0755); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	err := WriteFile(path, map[string]any{"title": "T"})
+	if err == nil {
+		t.Fatal("expected WriteFile to fail when target is a directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".cft-") {
+			t.Errorf("temp file %q not cleaned up", e.Name())
+		}
+	}
+}
+
+func TestWriteFileCleansTempOnHookFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.cft")
+	writeFileHooks.afterTempCreate = func(string) error {
+		return errors.New("forced")
+	}
+	defer func() { writeFileHooks.afterTempCreate = nil }()
+	err := WriteFile(path, map[string]any{"title": "T"})
+	if err == nil {
+		t.Fatal("expected WriteFile to fail via hook")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".cft-") {
+			t.Errorf("temp file %q not cleaned up", e.Name())
+		}
 	}
 }

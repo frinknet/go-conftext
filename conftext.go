@@ -58,6 +58,12 @@ func WriteFile(path string, doc map[string]any) error {
 		return err
 	}
 	tmpName := tmp.Name()
+	if writeFileHooks.afterTempCreate != nil {
+		if err := writeFileHooks.afterTempCreate(dir); err != nil {
+			os.Remove(tmpName)
+			return err
+		}
+	}
 	if _, err := tmp.Write(out); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
@@ -72,6 +78,12 @@ func WriteFile(path string, doc map[string]any) error {
 		return err
 	}
 	return nil
+}
+
+// writeFileHooks exposes internal failure points for tests. Production code
+// never sets these; tests that need to exercise the error paths assign them.
+var writeFileHooks struct {
+	afterTempCreate func(dir string) error
 }
 
 // Parse deserializes Conftext (.cft) bytes into a unified dictionary.
@@ -99,7 +111,7 @@ func Parse(raw []byte) (map[string]any, error) {
 
 	// 2. Scan lines with CommonMark fence awareness for -- #name[:type]
 	lines := strings.Split(text, "\n")
-	curName, curType := "main", "text"
+	curName, curType := "", "text"
 	var buf []string
 	var order []string
 	var fenceChar byte
@@ -109,14 +121,18 @@ func Parse(raw []byte) (map[string]any, error) {
 
 	flush := func() {
 		body := strings.TrimSpace(strings.Join(buf, "\n"))
-		if curName == "main" && body == "" && len(doc) > 0 {
+		if curName == "" && body == "" {
 			return
 		}
-		doc[curName] = map[string]any{
+		name := curName
+		if name == "" {
+			name = "text"
+		}
+		doc[name] = map[string]any{
 			"type": curType,
 			"text": body,
 		}
-		if curName != "main" {
+		if curName != "" {
 			order = append(order, curName)
 		}
 	}
@@ -146,7 +162,7 @@ func Parse(raw []byte) (map[string]any, error) {
 				curName = header
 				curType = "text"
 			}
-			if curName != "main" {
+			if curName != "" && curName != "text" {
 				if seen[curName] {
 					dupErr = fmt.Errorf("conftext: duplicate section %q", curName)
 				}
@@ -193,6 +209,8 @@ func Serialize(doc map[string]any) ([]byte, error) {
 		if m, ok := v.(map[string]any); ok {
 			txt, hasText := m["text"].(string)
 			secType, hasType := m["type"].(string)
+			// Signature: a section is exactly {type, text}. Extra keys mean it is
+			// metadata, not a section, so it falls through to frontmatter.
 			if hasText && hasType && len(m) == 2 {
 				if secType == "" {
 					secType = "text"
@@ -201,8 +219,10 @@ func Serialize(doc map[string]any) ([]byte, error) {
 				continue
 			}
 		}
-		// Keep frontmatter tight: "main", newlines, or strings > 80 chars become sections
-		if s, ok := v.(string); ok && (k == "main" || strings.Contains(s, "\n") || len(s) > 80) {
+		// Keep frontmatter tight: newlines or strings > 80 chars become sections.
+		// "text" is not special: a short text string stays in frontmatter, and only
+		// the unnamed first body hydrates into "text" (written back as a bare block).
+		if s, ok := v.(string); ok && (strings.Contains(s, "\n") || len(s) > 80) {
 			sections[k] = Section{Type: "text", Text: s}
 			continue
 		}
@@ -216,13 +236,15 @@ func Serialize(doc map[string]any) ([]byte, error) {
 		out.WriteString("---\n")
 	}
 
-	if m, ok := sections["main"]; ok {
+	// The unnamed first body hydrates into "text". Write it back as a bare block
+	// when untyped, so a plain body round-trips without gaining a "-- #text" header.
+	if m, ok := sections["text"]; ok {
 		if m.Type == "" || m.Type == "text" {
 			out.WriteString(m.Text + "\n")
 		} else {
-			fmt.Fprintf(&out, "\n-- #main:%s\n%s\n", m.Type, m.Text)
+			fmt.Fprintf(&out, "\n-- #text:%s\n%s\n", m.Type, m.Text)
 		}
-		delete(sections, "main")
+		delete(sections, "text")
 	}
 
 	seen := make(map[string]bool)

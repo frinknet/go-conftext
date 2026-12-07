@@ -87,6 +87,11 @@ cp $FIX/plain.cft $W/p.cft
 $W/cft fmt $W/p.cft >$W/o 2>$W/e; cks fmt-file 0 $?
 printf "no frontmatter here\njust text\n" >$W/x; ck fmt-file-bytes $W/x $W/p.cft
 
+# --- fmt file with untyped text body in place (text is ordinary) ---
+cp $FIX/text.cft $W/m.cft
+$W/cft fmt $W/m.cft >$W/o 2>$W/e; cks fmt-text 0 $?
+printf -- "---\ntitle: T\n---\nbody line\n" >$W/x; ck fmt-text-bytes $W/x $W/m.cft
+
 # --- check ok / bad ---
 $W/cft check $FIX/plain.cft >$W/o 2>$W/e; cks check-ok 0 $?
 printf "%s: ok\n" "$FIX/plain.cft" >$W/x; ck check-ok-msg $W/x $W/o

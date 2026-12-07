@@ -56,8 +56,14 @@ Print one section's text (the `text` field of `doc[name]`).
 
 ## Section-level metadata (v1)
 
-A section is `{type, text}` only. Section-level metadata (a typed map beyond
-`type`/`text`) is not in v1; see `BACKLOG.md`.
+A section is exactly `{type, text}` (2 keys). That signature is how writes
+detect a section; a map with extra keys is metadata, not a section, and is
+serialized as frontmatter.
+
+`text` is an ordinary key: the unnamed first body (text before any `-- #`
+header) hydrates into `doc["text"]` as `{"type","text"}`, but a `text` key in
+frontmatter is not special and follows the same promotion rule as any other
+string (short stays, `\n` or >80 chars becomes a `-- #text` section).
 
 ## Exit codes
 
