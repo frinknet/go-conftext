@@ -63,7 +63,10 @@ Exit codes: `0` success, `1` runtime/parse/validation error, `2` usage error.
 ```sh
 sh test/unit.sh    # unit tests in a golang container (no host Go)
 sh test/e2e.sh     # builds cft in Docker, asserts exact CLI bytes
+sh test/load.sh    # bounded concurrent Parse/Serialize load (throughput + latency)
 ```
 
 Both scripts use the `golang:1.26-alpine` image (override with
-`GOLANG_IMAGE=...`).
+`GOLANG_IMAGE=...`). `load.sh` drives the library in-process (no server, no
+port); tune with `DURATION`, `WORKERS`, `LOAD_SECTIONS`, and
+`LOAD_SCENARIO=fmt|check`.

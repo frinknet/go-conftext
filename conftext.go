@@ -89,7 +89,10 @@ var writeFileHooks struct {
 // Parse deserializes Conftext (.cft) bytes into a unified dictionary.
 func Parse(raw []byte) (map[string]any, error) {
 	doc := make(map[string]any)
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	text := string(raw)
+	if strings.Contains(text, "\r\n") {
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+	}
 
 	// 1. Extract optional --- YAML-subset frontmatter
 	if strings.HasPrefix(text, "---\n") {
@@ -110,17 +113,18 @@ func Parse(raw []byte) (map[string]any, error) {
 	}
 
 	// 2. Scan lines with CommonMark fence awareness for -- #name[:type]
-	lines := strings.Split(text, "\n")
 	curName, curType := "", "text"
-	var buf []string
+	bodyStart := 0
 	var order []string
 	var fenceChar byte
 	var fenceLen int
-	seen := make(map[string]bool)
+	var seen map[string]bool
 	var dupErr error
 
-	flush := func() {
-		body := strings.TrimSpace(strings.Join(buf, "\n"))
+	// flush closes the current section. Its body is the verbatim slice of text
+	// between bodyStart and bodyEnd, so no per-line buffer or join is needed.
+	flush := func(bodyEnd int) {
+		body := strings.TrimSpace(text[bodyStart:bodyEnd])
 		if curName == "" && body == "" {
 			return
 		}
@@ -137,20 +141,28 @@ func Parse(raw []byte) (map[string]any, error) {
 		}
 	}
 
-	for _, line := range lines {
-		if ch, count := detectFence(line); count > 0 {
+	for pos := 0; pos <= len(text); {
+		lineStart := pos
+		var line string
+		if idx := strings.IndexByte(text[pos:], '\n'); idx >= 0 {
+			line = text[pos : pos+idx]
+			pos += idx + 1
+		} else {
+			line = text[pos:]
+			pos = len(text) + 1
+		}
+		if ch, count := fenceOf(line); count > 0 {
 			if fenceChar == 0 {
 				fenceChar, fenceLen = ch, count
 			} else if ch == fenceChar && count >= fenceLen && strings.TrimSpace(strings.TrimLeft(line, " \t"+string(ch))) == "" {
 				fenceChar, fenceLen = 0, 0
 			}
-			buf = append(buf, line)
 			continue
 		}
 
 		if fenceChar == 0 && strings.HasPrefix(line, "-- #") {
-			flush()
-			buf = buf[:0]
+			flush(lineStart)
+			bodyStart = pos
 			header := strings.TrimSpace(strings.TrimPrefix(line, "-- #"))
 			if idx := strings.IndexByte(header, ':'); idx != -1 {
 				curName = strings.TrimSpace(header[:idx])
@@ -163,6 +175,9 @@ func Parse(raw []byte) (map[string]any, error) {
 				curType = "text"
 			}
 			if curName != "" && curName != "text" {
+				if seen == nil {
+					seen = make(map[string]bool)
+				}
 				if seen[curName] {
 					dupErr = fmt.Errorf("conftext: duplicate section %q", curName)
 				}
@@ -170,10 +185,8 @@ func Parse(raw []byte) (map[string]any, error) {
 			}
 			continue
 		}
-
-		buf = append(buf, line)
 	}
-	flush()
+	flush(len(text))
 
 	if dupErr != nil {
 		return nil, dupErr
@@ -240,9 +253,14 @@ func Serialize(doc map[string]any) ([]byte, error) {
 	// when untyped, so a plain body round-trips without gaining a "-- #text" header.
 	if m, ok := sections["text"]; ok {
 		if m.Type == "" || m.Type == "text" {
-			out.WriteString(m.Text + "\n")
+			out.WriteString(m.Text)
+			out.WriteByte('\n')
 		} else {
-			fmt.Fprintf(&out, "\n-- #text:%s\n%s\n", m.Type, m.Text)
+			out.WriteString("\n-- #text:")
+			out.WriteString(m.Type)
+			out.WriteByte('\n')
+			out.WriteString(m.Text)
+			out.WriteByte('\n')
 		}
 		delete(sections, "text")
 	}
@@ -266,14 +284,35 @@ func Serialize(doc map[string]any) ([]byte, error) {
 
 	for _, k := range orderedKeys {
 		sec := sections[k]
-		if sec.Type == "" || sec.Type == "text" {
-			fmt.Fprintf(&out, "\n-- #%s\n%s\n", k, sec.Text)
-		} else {
-			fmt.Fprintf(&out, "\n-- #%s:%s\n%s\n", k, sec.Type, sec.Text)
+		out.WriteString("\n-- #")
+		out.WriteString(k)
+		if sec.Type != "" && sec.Type != "text" {
+			out.WriteByte(':')
+			out.WriteString(sec.Type)
 		}
+		out.WriteByte('\n')
+		out.WriteString(sec.Text)
+		out.WriteByte('\n')
 	}
 
 	return out.Bytes(), nil
+}
+
+// fenceOf is a fast gate around detectFence: the vast majority of lines in a
+// body are prose that never starts with a fence char, so skip the TrimLeft and
+// scan entirely for them.
+func fenceOf(line string) (char byte, count int) {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if i >= len(line) {
+		return 0, 0
+	}
+	if c := line[i]; c != '`' && c != '~' {
+		return 0, 0
+	}
+	return detectFence(line)
 }
 
 func detectFence(line string) (char byte, count int) {
@@ -460,20 +499,29 @@ func formatScalar(v any) string {
 			return "true"
 		}
 		return "false"
-	case int, int64, float64:
-		return fmt.Sprintf("%v", val)
+	case int:
+		return strconv.FormatInt(int64(val), 10)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case float64:
+		return strconv.FormatFloat(val, 'g', -1, 64)
 	case string:
 		if val == "" || strings.ContainsAny(val, ":#[]{},\"'") || val == "true" || val == "false" || val == "null" {
-			return fmt.Sprintf("%q", val)
+			return strconv.Quote(val)
 		}
 		return val
 	default:
-		return fmt.Sprintf("%q", fmt.Sprintf("%v", val))
+		return strconv.Quote(fmt.Sprintf("%v", val))
 	}
 }
 
 func serializeTinyYAML(m map[string]any, indent int) []byte {
 	var buf bytes.Buffer
+	writeTinyYAML(&buf, m, indent)
+	return buf.Bytes()
+}
+
+func writeTinyYAML(buf *bytes.Buffer, m map[string]any, indent int) {
 	pad := strings.Repeat("  ", indent)
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -484,23 +532,36 @@ func serializeTinyYAML(m map[string]any, indent int) []byte {
 		v := m[k]
 		switch typed := v.(type) {
 		case map[string]any:
-			fmt.Fprintf(&buf, "%s%s:\n", pad, k)
-			buf.Write(serializeTinyYAML(typed, indent+1))
+			buf.WriteString(pad)
+			buf.WriteString(k)
+			buf.WriteString(":\n")
+			writeTinyYAML(buf, typed, indent+1)
 		case []any:
 			items := make([]string, 0, len(typed))
 			for _, item := range typed {
 				items = append(items, formatScalar(item))
 			}
-			fmt.Fprintf(&buf, "%s%s: [%s]\n", pad, k, strings.Join(items, ", "))
+			buf.WriteString(pad)
+			buf.WriteString(k)
+			buf.WriteString(": [")
+			buf.WriteString(strings.Join(items, ", "))
+			buf.WriteString("]\n")
 		case []string:
 			items := make([]string, 0, len(typed))
 			for _, item := range typed {
 				items = append(items, formatScalar(item))
 			}
-			fmt.Fprintf(&buf, "%s%s: [%s]\n", pad, k, strings.Join(items, ", "))
+			buf.WriteString(pad)
+			buf.WriteString(k)
+			buf.WriteString(": [")
+			buf.WriteString(strings.Join(items, ", "))
+			buf.WriteString("]\n")
 		default:
-			fmt.Fprintf(&buf, "%s%s: %s\n", pad, k, formatScalar(v))
+			buf.WriteString(pad)
+			buf.WriteString(k)
+			buf.WriteString(": ")
+			buf.WriteString(formatScalar(v))
+			buf.WriteByte('\n')
 		}
 	}
-	return buf.Bytes()
 }
