@@ -7,6 +7,19 @@ A `.cft` file combines a tight YAML-subset frontmatter block with unindented,
 multi-section text blocks. It deserializes into a single unified
 `map[string]any`.
 
+## Layout
+
+```
+conftext.go          package conftext: the library entry point (stable import path)
+cmd/cft/main.go      package main: the cft CLI
+pkg/conftext/        package conftext: implementation, tests, and benchmarks
+test/                unit.sh, e2e.sh, load.sh and e2e fixtures
+```
+
+The root package re-exports `pkg/conftext`, so both
+`github.com/frinknet/go-conftext` and
+`github.com/frinknet/go-conftext/pkg/conftext` expose the same API.
+
 ## Library
 
 ```go
@@ -71,3 +84,11 @@ Both scripts use the `golang:1.26-alpine` image (override with
 `GOLANG_IMAGE=...`). `load.sh` drives the library in-process (no server, no
 port); tune with `DURATION`, `WORKERS`, `LOAD_SECTIONS`, and
 `LOAD_SCENARIO=fmt|check`.
+
+## Benchmarks
+
+```sh
+docker run --rm -v "$PWD":/src -w /src -e GOCACHE=/tmp/gocache \
+  -e GOFLAGS=-mod=mod golang:1.26-alpine \
+  go test -bench=. -benchmem ./pkg/conftext
+```

@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	conftext "github.com/frinknet/go-conftext"
+	conftext "github.com/frinknet/go-conftext/pkg/conftext"
 )
 
 const version = "0.1.0"
