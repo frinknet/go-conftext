@@ -33,10 +33,11 @@ err := conftext.WriteFile("out.cft", doc)      // atomic temp-file rename
 - CommonMark fence awareness (``` / ~~~, matching char and >= length).
 - `_order` tracking preserves layout on round-trip.
 - Duplicate section headers return a clear error.
-- On write, any `\n` string or any string > 80 chars is promoted out of
-  frontmatter into a `-- #section` block. `text` is an ordinary key: a short
-  `text` string stays in frontmatter, and only the unnamed first body (the text
-  before any `-- #` header) hydrates into `doc["text"]` as `{"type","text"}`.
+- On write, any multi-line (`\n`) string is promoted out of frontmatter into a
+  `-- #section` block; long single-line strings stay in frontmatter. `text` is
+  an ordinary key: a short `text` string stays in frontmatter, and only the
+  unnamed first body (the text before any `-- #` header) hydrates into
+  `doc["text"]` as `{"type","text"}`.
 
 ## CLI (`cft`)
 

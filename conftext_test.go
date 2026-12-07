@@ -1,6 +1,7 @@
 package conftext
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -151,6 +152,31 @@ func TestRoundTripPreservesLayout(t *testing.T) {
 	}
 }
 
+func TestSerializeIdempotent(t *testing.T) {
+	// Serialize must be byte-stable: a second round-trip through Parse+Serialize
+	// reproduces the exact same bytes. This guards the section-ordering rewrite.
+	src := "---\ntitle: T\ncount: 3\ntags: [a, b]\n---\nmain body\n\n-- #z\nlast\n\n-- #a:note\nalpha\n\n-- #m\nmiddle\n"
+	doc, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	out1, err := Serialize(doc)
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	doc2, err := Parse(out1)
+	if err != nil {
+		t.Fatalf("re-Parse: %v", err)
+	}
+	out2, err := Serialize(doc2)
+	if err != nil {
+		t.Fatalf("re-Serialize: %v", err)
+	}
+	if !bytes.Equal(out1, out2) {
+		t.Errorf("serialize not idempotent:\n first=%q\nsecond=%q", out1, out2)
+	}
+}
+
 func TestSerializePromotion(t *testing.T) {
 	doc := map[string]any{
 		"title": "short",
@@ -170,10 +196,18 @@ func TestSerializePromotion(t *testing.T) {
 	if !strings.Contains(s, "body: this is the main body") {
 		t.Errorf("short body should stay in frontmatter:\n%s", s)
 	}
-	for _, promoted := range []string{"-- #long", "-- #multi"} {
+	// A long single-line string stays in frontmatter; only multi-line strings
+	// are promoted to sections.
+	if !strings.Contains(s, "long: "+strings.Repeat("x", 81)) {
+		t.Errorf("long single-line string should stay in frontmatter:\n%s", s)
+	}
+	for _, promoted := range []string{"-- #multi"} {
 		if !strings.Contains(s, promoted) {
 			t.Errorf("expected %q promoted to section:\n%s", promoted, s)
 		}
+	}
+	if strings.Contains(s, "-- #long") {
+		t.Errorf("long single-line string should not be promoted to a section:\n%s", s)
 	}
 }
 

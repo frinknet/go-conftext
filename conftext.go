@@ -199,12 +199,22 @@ func Parse(raw []byte) (map[string]any, error) {
 
 // Serialize formats a unified dictionary back into clean Conftext (.cft).
 func Serialize(doc map[string]any) ([]byte, error) {
+	// Sections are held in a contiguous slice with a name->index map for O(1)
+	// membership, instead of a map[string]Section plus a separate seen set. The
+	// index is set to -1 once a section is written, which both dedupes _order and
+	// marks what the extras pass must skip.
 	meta := make(map[string]any)
-	sections := make(map[string]Section)
+	secIdx := make(map[string]int)
+	var secs []Section
 
 	var savedOrder []string
 	if rawOrder, ok := doc["_order"].([]string); ok {
 		savedOrder = rawOrder
+	}
+
+	addSec := func(k string, s Section) {
+		secIdx[k] = len(secs)
+		secs = append(secs, s)
 	}
 
 	for k, v := range doc {
@@ -216,7 +226,7 @@ func Serialize(doc map[string]any) ([]byte, error) {
 			if t == "" {
 				t = "text"
 			}
-			sections[k] = Section{Type: t, Text: sec.Text}
+			addSec(k, Section{Type: t, Text: sec.Text})
 			continue
 		}
 		if m, ok := v.(map[string]any); ok {
@@ -228,15 +238,15 @@ func Serialize(doc map[string]any) ([]byte, error) {
 				if secType == "" {
 					secType = "text"
 				}
-				sections[k] = Section{Type: secType, Text: txt}
+				addSec(k, Section{Type: secType, Text: txt})
 				continue
 			}
 		}
-		// Keep frontmatter tight: newlines or strings > 80 chars become sections.
+		// Keep frontmatter tight: only multi-line strings become sections.
 		// "text" is not special: a short text string stays in frontmatter, and only
 		// the unnamed first body hydrates into "text" (written back as a bare block).
-		if s, ok := v.(string); ok && (strings.Contains(s, "\n") || len(s) > 80) {
-			sections[k] = Section{Type: "text", Text: s}
+		if s, ok := v.(string); ok && strings.Contains(s, "\n") {
+			addSec(k, Section{Type: "text", Text: s})
 			continue
 		}
 		meta[k] = v
@@ -249,9 +259,22 @@ func Serialize(doc map[string]any) ([]byte, error) {
 		out.WriteString("---\n")
 	}
 
+	writeSec := func(k string, sec Section) {
+		out.WriteString("\n-- #")
+		out.WriteString(k)
+		if sec.Type != "" && sec.Type != "text" {
+			out.WriteByte(':')
+			out.WriteString(sec.Type)
+		}
+		out.WriteByte('\n')
+		out.WriteString(sec.Text)
+		out.WriteByte('\n')
+	}
+
 	// The unnamed first body hydrates into "text". Write it back as a bare block
 	// when untyped, so a plain body round-trips without gaining a "-- #text" header.
-	if m, ok := sections["text"]; ok {
+	if ti, ok := secIdx["text"]; ok {
+		m := secs[ti]
 		if m.Type == "" || m.Type == "text" {
 			out.WriteString(m.Text)
 			out.WriteByte('\n')
@@ -262,37 +285,24 @@ func Serialize(doc map[string]any) ([]byte, error) {
 			out.WriteString(m.Text)
 			out.WriteByte('\n')
 		}
-		delete(sections, "text")
+		secIdx["text"] = -1
 	}
 
-	seen := make(map[string]bool)
-	var orderedKeys []string
 	for _, k := range savedOrder {
-		if _, exists := sections[k]; exists && !seen[k] {
-			orderedKeys = append(orderedKeys, k)
-			seen[k] = true
+		if i, ok := secIdx[k]; ok && i >= 0 {
+			writeSec(k, secs[i])
+			secIdx[k] = -1
 		}
 	}
 	var extraKeys []string
-	for k := range sections {
-		if !seen[k] {
+	for k, i := range secIdx {
+		if i >= 0 {
 			extraKeys = append(extraKeys, k)
 		}
 	}
 	sort.Strings(extraKeys)
-	orderedKeys = append(orderedKeys, extraKeys...)
-
-	for _, k := range orderedKeys {
-		sec := sections[k]
-		out.WriteString("\n-- #")
-		out.WriteString(k)
-		if sec.Type != "" && sec.Type != "text" {
-			out.WriteByte(':')
-			out.WriteString(sec.Type)
-		}
-		out.WriteByte('\n')
-		out.WriteString(sec.Text)
-		out.WriteByte('\n')
+	for _, k := range extraKeys {
+		writeSec(k, secs[secIdx[k]])
 	}
 
 	return out.Bytes(), nil
